@@ -108,9 +108,16 @@ function stubPointerCapture(element: HTMLElement): void {
   Object.defineProperty(element, 'hasPointerCapture', { value: () => true, configurable: true })
 }
 
-function pointer(type: string, x: number, y: number): void {
+function pointer(type: string, x: number, y: number, pointerId = 1, pointerType: string = 'mouse'): void {
   act(() => {
-    stage().dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1 }))
+    stage().dispatchEvent(new PointerEvent(type, {
+      bubbles: true,
+      clientX: x,
+      clientY: y,
+      button: 0,
+      pointerId,
+      pointerType,
+    }))
   })
 }
 
@@ -203,6 +210,19 @@ describe('ImagePreview zoom', () => {
     // A single mouse-wheel notch used to jump to 1600%; keep it under 2x.
     expect(after).toBeGreaterThan(before)
     expect(after / before).toBeLessThan(2)
+  })
+
+  it('pinch zooms about the midpoint (phone two-finger)', async () => {
+    await setNaturalSize(100, 100)
+    const before = scaleOf()
+    // Two contacts 40px apart, then stretch to 80px → 2× scale.
+    pointer('pointerdown', 80, 100, 1, 'touch')
+    pointer('pointerdown', 120, 100, 2, 'touch')
+    pointer('pointermove', 60, 100, 1, 'touch')
+    pointer('pointermove', 140, 100, 2, 'touch')
+    expect(scaleOf()).toBeGreaterThan(before * 1.5)
+    pointer('pointerup', 60, 100, 1, 'touch')
+    pointer('pointerup', 140, 100, 2, 'touch')
   })
 
   it('pans on drag and leaves a click alone', async () => {

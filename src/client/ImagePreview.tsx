@@ -6,6 +6,8 @@
  * - Ctrl/⌘ + wheel zooms about the cursor (the browser's page-zoom gesture is
  *   suppressed with `preventDefault`; a bare wheel still scrolls nothing —
  *   pan is transform-only).
+ * - Two-finger pinch zooms about the midpoint (phone / tablet; `touch-action:
+ *   none` already owns the gesture so the browser will not page-zoom).
  * - Drag pans once the scaled image is larger than the stage; `grab`/`grabbing`
  *   carry that state, and a drag that never crossed the threshold is ignored
  *   so a stray click does not shift the image.
@@ -207,46 +209,157 @@ export function ImagePreview(props: {
     return () => { el.removeEventListener('wheel', onNativeWheel) }
   }, [scale, zoomAbout])
 
-  // ── Panning ──────────────────────────────────────────────────────────────
-  const drag = useRef<{ startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null)
+  // ── Pan + pinch ──────────────────────────────────────────────────────────
+  // Refs keep the live scale/offset for multi-pointer math without waiting a
+  // render; `touch-action: none` means we must own pinch ourselves (phone).
+  const scaleRef = useRef(scale)
+  const offsetRef = useRef(clampedOffset)
+  scaleRef.current = scale
+  offsetRef.current = clampedOffset
+  const naturalRef = useRef(natural)
+  naturalRef.current = natural
+  const activePointers = useRef(new Map<number, { x: number; y: number }>())
+  type PointerMode =
+    | {
+      kind: 'pan'
+      pointerId: number
+      startX: number
+      startY: number
+      originX: number
+      originY: number
+      moved: boolean
+    }
+    | {
+      kind: 'pinch'
+      aId: number
+      bId: number
+      startDist: number
+      startScale: number
+      originX: number
+      originY: number
+      focalClientX: number
+      focalClientY: number
+    }
+  const modeRef = useRef<PointerMode | null>(null)
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) return
-    // Always capture — even at fit — so a zoom mid-gesture still pans cleanly.
-    drag.current = {
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: clampedOffset.x,
-      originY: clampedOffset.y,
+  const beginPinch = (): void => {
+    const points = [...activePointers.current.entries()]
+    if (points.length < 2) return
+    const [a, b] = points
+    const dx = b![1].x - a![1].x
+    const dy = b![1].y - a![1].y
+    const dist = Math.hypot(dx, dy) || 1
+    modeRef.current = {
+      kind: 'pinch',
+      aId: a![0],
+      bId: b![0],
+      startDist: dist,
+      startScale: scaleRef.current,
+      originX: offsetRef.current.x,
+      originY: offsetRef.current.y,
+      focalClientX: (a![1].x + b![1].x) / 2,
+      focalClientY: (a![1].y + b![1].y) / 2,
+    }
+    setDragging(true)
+  }
+
+  const beginPan = (pointerId: number, clientX: number, clientY: number): void => {
+    modeRef.current = {
+      kind: 'pan',
+      pointerId,
+      startX: clientX,
+      startY: clientY,
+      originX: offsetRef.current.x,
+      originY: offsetRef.current.y,
       moved: false,
     }
-    event.currentTarget.setPointerCapture(event.pointerId)
   }
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+    // Touch / pen: accept every contact. Mouse: primary button only.
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    activePointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    event.currentTarget.setPointerCapture(event.pointerId)
+    if (activePointers.current.size >= 2) {
+      beginPinch()
+      return
+    }
+    beginPan(event.pointerId, event.clientX, event.clientY)
+  }
+
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
-    const state = drag.current
-    if (state === null) return
-    const dx = event.clientX - state.startX
-    const dy = event.clientY - state.startY
-    if (!state.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
-    if (!state.moved) {
-      state.moved = true
+    if (!activePointers.current.has(event.pointerId)) return
+    activePointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    const mode = modeRef.current
+    if (mode === null) return
+
+    if (mode.kind === 'pinch') {
+      const a = activePointers.current.get(mode.aId)
+      const b = activePointers.current.get(mode.bId)
+      if (a === undefined || b === undefined) return
+      const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1
+      const nextScale = Math.min(
+        Math.max(mode.startScale * (dist / mode.startDist), MIN_SCALE),
+        MAX_SCALE,
+      )
+      const el = stageRef.current
+      if (el === null) {
+        setZoom(nextScale)
+        return
+      }
+      const rect = el.getBoundingClientRect()
+      const cx = mode.focalClientX - rect.left - rect.width / 2
+      const cy = mode.focalClientY - rect.top - rect.height / 2
+      const k = nextScale / mode.startScale
+      const next = {
+        x: cx - (cx - mode.originX) * k,
+        y: cy - (cy - mode.originY) * k,
+      }
+      const nat = naturalRef.current
+      setOffset(clampImagePanOffset(
+        next,
+        nat,
+        { width: rect.width, height: rect.height },
+        nextScale,
+      ))
+      setZoom(nextScale)
+      return
+    }
+
+    if (mode.pointerId !== event.pointerId) return
+    const dx = event.clientX - mode.startX
+    const dy = event.clientY - mode.startY
+    if (!mode.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
+    if (!mode.moved) {
+      mode.moved = true
       setDragging(true)
     }
     setOffset(clampImagePanOffset(
-      { x: state.originX + dx, y: state.originY + dy },
-      natural,
+      { x: mode.originX + dx, y: mode.originY + dy },
+      naturalRef.current,
       stage,
-      scale,
+      scaleRef.current,
     ))
   }
+
   const endDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (drag.current !== null) {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId)
-      }
-      drag.current = null
-      setDragging(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
     }
+    activePointers.current.delete(event.pointerId)
+    const remaining = [...activePointers.current.entries()]
+    if (remaining.length >= 2) {
+      beginPinch()
+      return
+    }
+    if (remaining.length === 1) {
+      const [id, point] = remaining[0]!
+      beginPan(id, point.x, point.y)
+      setDragging(false)
+      return
+    }
+    modeRef.current = null
+    setDragging(false)
   }
 
   /** Fit (or 2x when already fitting) about the pointer, on double-click. */
