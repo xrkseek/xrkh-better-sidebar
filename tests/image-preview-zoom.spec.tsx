@@ -3,7 +3,7 @@
  *
  * Covered:
  * - Ctrl (and ⌘) + wheel zooms about the cursor and suppresses the default
- *   page zoom; a bare wheel is left alone so the stage keeps scrolling.
+ *   page zoom; a bare wheel does not change scale (pan is drag-only).
  * - The zoom readout tracks the scale, and Fit / 100% are real modes (fit is
  *   recomputed from the intrinsic size, 100% is scale 1).
  * - A press-drag pans; a press without movement does not shift the image.
@@ -18,7 +18,7 @@ import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vite
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react-dom/test-utils'
-import { ImagePreview } from '../src/client/ImagePreview.tsx'
+import { clampImagePanOffset, ImagePreview } from '../src/client/ImagePreview.tsx'
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -123,6 +123,32 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+describe('clampImagePanOffset', () => {
+  it('lets the user pan until the top edge meets the stage', () => {
+    const natural = { width: 1000, height: 2000 }
+    const stage = { width: 400, height: 400 }
+    const scale = 1
+    // Scaled 1000x2000 in a 400x400 stage → maxY = 800.
+    expect(clampImagePanOffset({ x: 0, y: 900 }, natural, stage, scale)).toEqual({
+      x: 0,
+      y: 800,
+    })
+    expect(clampImagePanOffset({ x: 0, y: -900 }, natural, stage, scale)).toEqual({
+      x: 0,
+      y: -800,
+    })
+  })
+
+  it('zeros pan when the image fits', () => {
+    expect(clampImagePanOffset(
+      { x: 40, y: 20 },
+      { width: 100, height: 100 },
+      { width: 400, height: 400 },
+      1,
+    )).toEqual({ x: 0, y: 0 })
+  })
+})
+
 describe('ImagePreview zoom', () => {
   it('starts at fit scale and reports the percentage', async () => {
     // jsdom stage is 0x0, so fit clamps to the 1.0 design floor.
@@ -153,7 +179,7 @@ describe('ImagePreview zoom', () => {
     expect(scaleOf()).toBeLessThan(1)
   })
 
-  it('leaves a bare wheel to the stage scroll', async () => {
+  it('leaves a bare wheel alone (no zoom)', async () => {
     await setNaturalSize(100, 100)
     const before = scaleOf()
     const event = wheel(stage(), -120)
@@ -182,18 +208,18 @@ describe('ImagePreview zoom', () => {
   it('pans on drag and leaves a click alone', async () => {
     await setNaturalSize(4000, 4000)
     wheel(stage(), -120, { ctrl: true })
-    const transformOf = () => image().style.transform
+    const panOf = () => ({ left: image().style.left, top: image().style.top })
 
     // A press with no movement must not shift the image.
     pointer('pointerdown', 50, 50)
     pointer('pointerup', 51, 50)
-    expect(transformOf()).toContain('translate3d(0px, 0px, 0)')
+    expect(panOf()).toEqual({ left: 'calc(50% + 0px)', top: 'calc(50% + 0px)' })
 
     // A real drag past the threshold does.
     pointer('pointerdown', 50, 50)
     pointer('pointermove', 90, 70)
     pointer('pointerup', 90, 70)
-    expect(transformOf()).toContain('translate3d(40px, 20px, 0)')
+    expect(panOf()).toEqual({ left: 'calc(50% + 40px)', top: 'calc(50% + 20px)' })
   })
 
   it('100% pins the intrinsic scale', async () => {
@@ -217,7 +243,8 @@ describe('ImagePreview zoom', () => {
     const fit = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.trim() === 'Fit')
     act(() => { fit!.click() })
-    expect(image().style.transform).toContain('translate3d(0px, 0px, 0)')
+    expect(image().style.left).toBe('calc(50% + 0px)')
+    expect(image().style.top).toBe('calc(50% + 0px)')
   })
 
   it('shows a notice when the image fails to load', async () => {

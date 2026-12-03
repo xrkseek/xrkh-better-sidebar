@@ -4,8 +4,9 @@
  * Controls, all pointer-driven so they work identically on mouse, trackpad
  * and touch:
  * - Ctrl/⌘ + wheel zooms about the cursor (the browser's page-zoom gesture is
- *   suppressed with `preventDefault`; a bare wheel still scrolls the stage).
- * - Drag pans once the image is larger than the viewport; `grab`/`grabbing`
+ *   suppressed with `preventDefault`; a bare wheel still scrolls nothing —
+ *   pan is transform-only).
+ * - Drag pans once the scaled image is larger than the stage; `grab`/`grabbing`
  *   carry that state, and a drag that never crossed the threshold is ignored
  *   so a stray click does not shift the image.
  * - Double-click toggles between fit and 2x about the click point.
@@ -17,6 +18,10 @@
  * [MIN, MAX]; `fit` is the largest scale at which the whole image fits the
  * stage, recomputed on resize so a rotated window re-fits instead of
  * letterboxing a stale layout.
+ *
+ * Pan uses transform only (`overflow: hidden` on the stage). Flex-centering a
+ * scroll box made the top of a zoomed image unreachable and mixed scroll with
+ * drag — both fixed by clamping translate to the overscan extents.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
@@ -49,6 +54,27 @@ function wheelZoomFactor(deltaY: number): number {
   return Math.exp(-capped * WHEEL_SENSITIVITY)
 }
 
+/**
+ * Keep the scaled image's edges reachable: max |offset| is half the overscan
+ * so the user can pan until the far edge meets the stage edge (including top).
+ */
+export function clampImagePanOffset(
+  offset: { x: number; y: number },
+  natural: { width: number; height: number } | null,
+  stage: { width: number; height: number } | null,
+  scale: number,
+): { x: number; y: number } {
+  if (natural === null || stage === null) return { x: 0, y: 0 }
+  const scaledW = natural.width * scale
+  const scaledH = natural.height * scale
+  const maxX = Math.max(0, (scaledW - stage.width) / 2)
+  const maxY = Math.max(0, (scaledH - stage.height) / 2)
+  return {
+    x: Math.min(maxX, Math.max(-maxX, offset.x)),
+    y: Math.min(maxY, Math.max(-maxY, offset.y)),
+  }
+}
+
 export function ImagePreview(props: {
   scope: SessionScope
   path: string
@@ -68,6 +94,7 @@ export function ImagePreview(props: {
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   /** Stage box, remeasured on resize; drives the fit scale. */
   const [stage, setStage] = useState<{ width: number; height: number } | null>(null)
+  const [dragging, setDragging] = useState(false)
 
   // Cache-bust remounts swap `src` but should keep the user's zoom/pan — only
   // a different file (path) resets the viewport. Decode state still clears so
@@ -114,6 +141,21 @@ export function ImagePreview(props: {
 
   const scale = Math.min(Math.max(zoom ?? fitScale, MIN_SCALE), MAX_SCALE)
   const isFit = zoom === null
+  const clampedOffset = useMemo(
+    () => clampImagePanOffset(offset, natural, stage, scale),
+    [offset, natural, stage, scale],
+  )
+  // Drop stale overscan after zoom-out / resize so the next drag starts clean.
+  useLayoutEffect(() => {
+    if (clampedOffset.x === offset.x && clampedOffset.y === offset.y) return
+    setOffset(clampedOffset)
+  }, [clampedOffset, offset.x, offset.y])
+
+  const pannable = useMemo(() => {
+    if (natural === null || stage === null) return false
+    return natural.width * scale > stage.width + 0.5
+      || natural.height * scale > stage.height + 0.5
+  }, [natural, stage, scale])
 
   /** Apply a new scale, keeping the point under the cursor pinned. */
   const zoomAbout = useCallback((nextScale: number, clientX: number, clientY: number): void => {
@@ -135,10 +177,16 @@ export function ImagePreview(props: {
     }
     setOffset(prev => {
       const k = clamped / scale
-      return { x: cx - (cx - prev.x) * k, y: cy - (cy - prev.y) * k }
+      const next = { x: cx - (cx - prev.x) * k, y: cy - (cy - prev.y) * k }
+      return clampImagePanOffset(
+        next,
+        natural,
+        { width: rect.width, height: rect.height },
+        clamped,
+      )
     })
     setZoom(clamped)
-  }, [scale])
+  }, [scale, natural])
 
   // React 17+ registers `wheel` (like touchstart/touchmove) as a PASSIVE
   // listener on the root container, so the synthetic onWheel above CANNOT
@@ -164,7 +212,14 @@ export function ImagePreview(props: {
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return
-    drag.current = { startX: event.clientX, startY: event.clientY, originX: offset.x, originY: offset.y, moved: false }
+    // Always capture — even at fit — so a zoom mid-gesture still pans cleanly.
+    drag.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: clampedOffset.x,
+      originY: clampedOffset.y,
+      moved: false,
+    }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
@@ -173,8 +228,16 @@ export function ImagePreview(props: {
     const dx = event.clientX - state.startX
     const dy = event.clientY - state.startY
     if (!state.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
-    state.moved = true
-    setOffset({ x: state.originX + dx, y: state.originY + dy })
+    if (!state.moved) {
+      state.moved = true
+      setDragging(true)
+    }
+    setOffset(clampImagePanOffset(
+      { x: state.originX + dx, y: state.originY + dy },
+      natural,
+      stage,
+      scale,
+    ))
   }
   const endDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (drag.current !== null) {
@@ -182,6 +245,7 @@ export function ImagePreview(props: {
         event.currentTarget.releasePointerCapture(event.pointerId)
       }
       drag.current = null
+      setDragging(false)
     }
   }
 
@@ -238,8 +302,8 @@ export function ImagePreview(props: {
           className={clsx(css.iconButton, !isFit && Math.abs(percent - 100) < 1 && css.editorImageToggleActive)}
           onClick={() => {
             const rect = stageRef.current?.getBoundingClientRect()
+            // 100% about centre; do not wipe the pinned offset after zoomAbout.
             zoomAbout(1, (rect?.left ?? 0) + (rect?.width ?? 0) / 2, (rect?.top ?? 0) + (rect?.height ?? 0) / 2)
-            setOffset({ x: 0, y: 0 })
           }}
         >
           {t('imageActualSize')}
@@ -259,7 +323,11 @@ export function ImagePreview(props: {
       </div>
       <div
         ref={stageRef}
-        className={clsx(css.editorImageStage, offset.x !== 0 || offset.y !== 0 ? css.editorImageStagePannable : undefined)}
+        className={clsx(
+          css.editorImageStage,
+          pannable && css.editorImageStagePannable,
+          dragging && css.editorImageStageDragging,
+        )}
         tabIndex={0}
         role="img"
         aria-label={title}
@@ -278,7 +346,15 @@ export function ImagePreview(props: {
               src={src}
               alt={title}
               draggable={false}
-              style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})` }}
+              style={{
+                // Pan via left/top (screen px). Keep scale in transform only so
+                // `translate(-50%,-50%)` always centres the unscaled box and
+                // zoom never multiplies the pan offset — that was how a
+                // scrollbar-at-top still showed the mid-upper of a zoomed image.
+                left: `calc(50% + ${clampedOffset.x}px)`,
+                top: `calc(50% + ${clampedOffset.y}px)`,
+                transform: `translate(-50%, -50%) scale(${scale})`,
+              }}
               onLoad={(event) => {
                 const img = event.currentTarget
                 if (img.naturalWidth > 0 && img.naturalHeight > 0) {

@@ -2157,18 +2157,17 @@ body[data-dsh-sidebar-dragging] .bottomPanel {
   font-variant-numeric: tabular-nums;
 }
 
-/* The scroll box the image is centred in. `touch-action: none` hands the
-   gesture to our pointer handlers — without it a trackpad drag scrolls the
-   stage instead of panning the image. */
+/* Transform-only pan stage. `overflow: hidden` (not auto): flex-centering a
+   scroll box made the top of a zoomed image unreachable. `touch-action: none`
+   hands the gesture to our pointer handlers. */
 .editorImageStage {
+  position: relative;
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
+  overflow: hidden;
+  padding: 0;
   touch-action: none;
+  overscroll-behavior: none;
 }
 
 .editorImageStage:focus-visible {
@@ -2180,19 +2179,25 @@ body[data-dsh-sidebar-dragging] .bottomPanel {
   cursor: grab;
 }
 
+.editorImageStageDragging,
 .editorImageStagePannable:active {
   cursor: grabbing;
 }
 
-/* The image is sized by its transform, so it must keep its intrinsic
-   dimensions; the flex centring plus transform-origin at the middle keeps
-   "fit" and "100%" visually anchored. */
+/* Intrinsic box; transform-origin centre + absolute centering keeps fit /
+   100% / pan on one path (no flex scroll asymmetry). JS owns the full
+   `transform` (centre place + pan + scale) so it never fights CSS `translate`. */
 .editorImage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
   max-width: none;
   max-height: none;
+  margin: 0;
   transform-origin: center center;
   will-change: transform;
   user-select: none;
+  pointer-events: none;
 }
 
 /* Legacy single-stage wrapper kept for surfaces that still reference it. */
