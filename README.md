@@ -10,7 +10,7 @@ Host 侧 `/sidebar/*` 由产品 Host 原生挂载（`createSidebarPublicHandler`
 前置：`xrkh web` 或 `npx @xrkseek/harness-cli web`，Node ≥ 26。建议 Host **≥ 0.3.4**。推荐从 **npmjs** 安装：
 
 ```bash
-xrkh plugin add xrkh-better-sidebar@0.20.35
+xrkh plugin add xrkh-better-sidebar@0.20.36
 xrkh restart
 ```
 
@@ -18,7 +18,7 @@ xrkh restart
 
 源码路径仍可用（非推荐）：`git clone git@github.com:xrkseek/xrkh-better-sidebar.git` 后 `xrkh plugin add ./xrkh-better-sidebar`。
 
-## 0.20.35
+## 0.20.36
 
 - **图片预览**：放大后可拖到真顶部。去掉 flex 居中 + `overflow:auto` 的滚动陷阱（滚动条到顶仍停在图中上）；改为 `overflow:hidden` + `left/top` 平移 + `transform` 缩放，并按 overscan 钳制偏移。
 - 测试：`clampImagePanOffset` 可达顶/底；拖拽改验 `left`/`top`。
